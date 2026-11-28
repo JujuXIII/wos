@@ -163,11 +163,11 @@
 
         const defaultRecipes = [
             { id: 'rec_0', name: 'Dinde rôtie', price: 50, ing1: 'res_0', ing2: 'res_6', ing3: 'res_7' },
-            { id: 'rec_1', name: 'Pain de maïs', price: 25, ing1: 'res_3', ing2: 'res_10', ing3: 'res_11' },
-            { id: 'rec_2', name: 'Tarte citrouille', price: 35, ing1: 'res_2', ing2: 'res_9', ing3: 'res_11' },
+            { id: 'rec_1', name: 'Pain de maïs', price: 30, ing1: 'res_3', ing2: 'res_10', ing3: 'res_11' },
+            { id: 'rec_2', name: 'Tarte citrouille', price: 40, ing1: 'res_2', ing2: 'res_9', ing3: 'res_11' },
             { id: 'rec_3', name: "Casserole d'haricots", price: 30, ing1: 'res_4', ing2: 'res_6', ing3: 'res_8' },
             { id: 'rec_4', name: 'Purée', price: 20, ing1: 'res_1', ing2: 'res_9', ing3: 'res_10' },
-            { id: 'rec_5', name: 'Sauce', price: 15, ing1: 'res_5', ing2: 'res_7', ing3: 'res_8' }
+            { id: 'rec_5', name: 'Sauce', price: 20, ing1: 'res_5', ing2: 'res_7', ing3: 'res_8' }
         ];
 
         let state = { resources: [], recipes: [], target: 100 };
@@ -197,7 +197,7 @@
         function updateResourceName(index, newName) {
             state.resources[index].name = newName;
             saveData();
-            renderRecipes(); // Met à jour les menus déroulants des recettes en direct
+            renderRecipes();
         }
 
         function changeResourceQty(index, delta, exactVal = null) {
@@ -209,7 +209,16 @@
         }
 
         function changeRecipePrice(index, delta, exactVal = null) {
-            let val = exactVal !== null ? (parseFloat(exactVal) || 0) : (state.recipes[index].price + delta);
+            let val = exactVal !== null ? (parseInt(exactVal) || 0) : (state.recipes[index].price + delta);
+            val = Math.max(0, val);
+            state.recipes[index].price = val;
+            document.getElementById(`rec-price-${index}`).value = val;
+            saveData();
+        }
+
+        // Arrondit au multiple de 10 le plus proche si saisi manuellement
+        function snapPriceToTen(index) {
+            let val = Math.round((state.recipes[index].price || 0) / 10) * 10;
             val = Math.max(0, val);
             state.recipes[index].price = val;
             document.getElementById(`rec-price-${index}`).value = val;
@@ -249,9 +258,9 @@
                         <input type="text" value="${rec.name}" oninput="updateRecipeField(${idx}, 'name', this.value)" placeholder="Nom recette">
                         <div class="qty-control">
                             <span style="font-size:0.85rem; color:#6b7280;">Prix:</span>
-                            <button class="btn-step" onclick="changeRecipePrice(${idx}, -1)">-</button>
-                            <input type="number" id="rec-price-${idx}" min="0" value="${rec.price}" oninput="changeRecipePrice(${idx}, 0, this.value)">
-                            <button class="btn-step" onclick="changeRecipePrice(${idx}, 1)">+</button>
+                            <button class="btn-step" onclick="changeRecipePrice(${idx}, -10)">-</button>
+                            <input type="number" id="rec-price-${idx}" min="0" step="10" value="${rec.price}" oninput="changeRecipePrice(${idx}, 0, this.value)" onblur="snapPriceToTen(${idx})">
+                            <button class="btn-step" onclick="changeRecipePrice(${idx}, 10)">+</button>
                         </div>
                     </div>
                     <div class="recipe-bottom">
@@ -325,7 +334,16 @@
                         Déduire ces ressources du stock
                     </button>
                 </div>`;
+        }        // Calcul un score d'équilibre sur les stocks restants (plus le score est haut, plus les stocks sont lissés)
+        function getBalanceScore(stockObj) {
+            const values = Object.values(stockObj);
+            if (values.length === 0) return 0;
+            const minRemaining = Math.min(...values);
+            // Somme des carrés : pénalise les gros écarts entre les stocks restants
+            const sumOfSquares = values.reduce((acc, v) => acc + (v * v), 0);
+            return (minRemaining * 1000000) - sumOfSquares;
         }
+
         function calculateOptimalRecipes() {
             const targetAmount = parseFloat(document.getElementById('target-amount').value) || 0;
             const resultPanel = document.getElementById('result-panel');
@@ -357,14 +375,23 @@
 
             activeRecipes.sort((a, b) => b.ratio - a.ratio);
 
-            // 1. Recherche économie de ressources
-            let bestEcoCost = Infinity, bestEcoRev = 0, bestEcoCounts = null;
+            // 1. Recherche économie de ressources (avec lissage des stocks en cas d'égalité)
+            let bestEcoCost = Infinity, bestEcoRev = 0, bestEcoBalance = -Infinity, bestEcoCounts = null;
             function searchEco(index, currentStock, currentCounts, currentRevenue, currentCost) {
-                if (targetAmount <= 0 || currentCost >= bestEcoCost) return;
+                // On utilise '>' au lieu de '>=' pour explorer les égalités et les départager
+                if (targetAmount <= 0 || currentCost > bestEcoCost) return;
                 if (currentRevenue >= targetAmount) {
-                    bestEcoCost = currentCost;
-                    bestEcoRev = currentRevenue;
-                    bestEcoCounts = [...currentCounts];
+                    const balance = getBalanceScore(currentStock);
+                    const isBetterCost = currentCost < bestEcoCost;
+                    const isEqualCostBetterBalance = (currentCost === bestEcoCost) && 
+                        (balance > bestEcoBalance || (balance === bestEcoBalance && currentRevenue > bestEcoRev));
+
+                    if (isBetterCost || isEqualCostBetterBalance) {
+                        bestEcoCost = currentCost;
+                        bestEcoRev = currentRevenue;
+                        bestEcoBalance = balance;
+                        bestEcoCounts = [...currentCounts];
+                    }
                     return;
                 }
                 if (index >= activeRecipes.length) return;
@@ -385,13 +412,19 @@
                 currentCounts[index] = 0;
             }
 
-            // 2. Recherche gain maximum
-            let bestMaxRev = 0, bestMaxCost = Infinity, bestMaxCounts = null;
+            // 2. Recherche gain maximum (avec lissage des stocks en cas d'égalité)
+            let bestMaxRev = 0, bestMaxCost = Infinity, bestMaxBalance = -Infinity, bestMaxCounts = null;
             function searchMax(index, currentStock, currentCounts, currentRevenue, currentCost) {
                 if (index >= activeRecipes.length) {
-                    if (currentRevenue > bestMaxRev || (currentRevenue === bestMaxRev && currentCost < bestMaxCost)) {
+                    const balance = getBalanceScore(currentStock);
+                    const isBetterRev = currentRevenue > bestMaxRev;
+                    const isEqualRevBetterCost = (currentRevenue === bestMaxRev && currentCost < bestMaxCost);
+                    const isEqualRevAndCostBetterBalance = (currentRevenue === bestMaxRev && currentCost === bestMaxCost && balance > bestMaxBalance);
+
+                    if (isBetterRev || isEqualRevBetterCost || isEqualRevAndCostBetterBalance) {
                         bestMaxRev = currentRevenue;
                         bestMaxCost = currentCost;
+                        bestMaxBalance = balance;
                         bestMaxCounts = [...currentCounts];
                     }
                     return;
